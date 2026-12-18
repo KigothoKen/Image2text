@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Image to Word</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+:root{--bg:#f3eee4;--ink:#1f2430;--mute:#69665f;--card:#fbf8f2;--line:#d8d0bf;--acc:#2b579a;--accink:#fff}
+@media(prefers-color-scheme:dark){:root{--bg:#171a21;--ink:#ece8df;--mute:#9a978f;--card:#1f232c;--line:#323845;--acc:#6f9be0;--accink:#0f1420}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif}
+main{max-width:1000px;margin:0 auto;padding:24px 16px 48px}
+h1{font:600 2rem/1.15 Georgia,"Times New Roman",serif;margin:0 0 6px;letter-spacing:-.01em}
+.sub{margin:0 0 20px;color:var(--mute);max-width:62ch}
+.grid{display:grid;gap:16px;grid-template-columns:1fr 1fr}
+@media(max-width:760px){.grid{grid-template-columns:1fr}}
+.panel{background:var(--card);border:1px solid var(--line);border-radius:6px;padding:16px}
+h2{font-size:.8rem;text-transform:uppercase;letter-spacing:.08em;color:var(--mute);margin:0 0 10px}
+.drop{border:2px dashed var(--line);border-radius:6px;padding:22px 12px;text-align:center;color:var(--mute)}
+.drop.over{border-color:var(--acc);color:var(--ink)}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+button,select,input[type=text]{font:inherit;padding:9px 14px;border-radius:4px;border:1px solid var(--ink);background:var(--card);color:var(--ink)}
+button{cursor:pointer}
+button.primary{background:var(--acc);border-color:var(--acc);color:var(--accink);font-weight:600}
+button:disabled{opacity:.5;cursor:default}
+:focus-visible{outline:3px solid var(--acc);outline-offset:2px}
+.thumbs{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+.thumbs img{height:84px;border:1px solid var(--line);border-radius:3px;object-fit:cover}
+progress{width:100%;height:10px;margin-top:8px;accent-color:var(--acc)}
+#status{color:var(--mute);font-size:.9rem;min-height:1.4em;margin-top:6px}
+textarea{width:100%;min-height:340px;resize:vertical;font:15px/1.55 Georgia,"Times New Roman",serif;padding:12px;border:1px solid var(--line);border-radius:4px;background:var(--bg);color:var(--ink)}
+label.chk{display:flex;gap:8px;align-items:center;color:var(--mute);font-size:.92rem}
+.meta{color:var(--mute);font-size:.85rem;margin-left:auto;align-self:center}
+</style>
+</head>
+<body>
+<main>
+  <h1>Image to Word</h1>
+  <p class="sub">Photograph or upload a page of text and get an editable Word document. Reading happens with a free OCR engine inside your browser, so your images never leave your device. Tables are detected and rebuilt as real Word tables.</p>
+
+  <div class="grid">
+    <section class="panel">
+      <h2>1. Add your pages</h2>
+      <div class="drop" id="drop">Drop images here, or use the buttons below.</div>
+      <div class="row">
+        <button id="pick">Choose images</button>
+        <button id="snap">Take photo</button>
+        <button id="clear" disabled>Clear</button>
+      </div>
+      <input type="file" id="file" accept="image/*" multiple hidden>
+      <input type="file" id="cam" accept="image/*" capture="environment" hidden>
+      <div class="thumbs" id="thumbs"></div>
+
+      <h2 style="margin-top:18px">2. Read the text</h2>
+      <div class="row">
+        <select id="lang" aria-label="Language of the text">
+          <option value="eng">English</option>
+          <option value="swa">Swahili</option>
+          <option value="fra">French</option>
+          <option value="spa">Spanish</option>
+          <option value="deu">German</option>
+          <option value="por">Portuguese</option>
+        </select>
+        <button class="primary" id="go" disabled>Extract text</button>
+      </div>
+      <label class="chk"><input type="checkbox" id="tbl" checked> Detect tables</label>
+      <progress id="bar" max="1" value="0" hidden></progress>
+      <div id="status" role="status" aria-live="polite"></div>
+    </section>
+
+    <section class="panel">
+      <h2>3. Edit and download</h2>
+      <textarea id="out" placeholder="The extracted text will appear here. Fix any mistakes before downloading." aria-label="Extracted text"></textarea>
+      <label class="chk row"><input type="checkbox" id="join" checked> Join lines into paragraphs (blank lines start a new paragraph)</label>
+      <label class="chk row"><input type="checkbox" id="hdr" checked> Make the first row of each table bold</label>
+      <p class="meta" style="margin:0 0 6px">Tables appear as rows like <code>| cell | cell |</code>. Edit cells there; the download turns them into Word tables.</p>
+      <div class="row">
+        <input type="text" id="name" value="scanned-document" aria-label="File name" size="18">
+        <button class="primary" id="dl" disabled>Download .docx</button>
+        <button id="copy" disabled>Copy text</button>
+        <span class="meta" id="count"></span>
+      </div>
+    </section>
+  </div>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5.1.1/dist/tesseract.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/docx@8.5.0/build/index.umd.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+let files = [];
+
+const status = t => $('status').textContent = t;
+function refresh() {
+  $('go').disabled = !files.length;
+  $('clear').disabled = !files.length;
+  $('thumbs').innerHTML = '';
+  files.forEach(f => {
+    const i = new Image(); i.src = URL.createObjectURL(f); i.alt = f.name; $('thumbs').appendChild(i);
+  });
+}
+function addFiles(list) {
+  const imgs = [...list].filter(f => f.type.startsWith('image/'));
+  if (!imgs.length) return status('Please choose image files (JPG, PNG, WebP…).');
+  files = files.concat(imgs); status(files.length + ' image(s) ready.'); refresh();
+}
+function updateOut() {
+  const t = $('out').value.trim();
+  $('dl').disabled = $('copy').disabled = !t;
+  $('count').textContent = t ? t.split(/\s+/).length + ' words' : '';
+}
+
+$('pick').onclick = () => $('file').click();
+$('snap').onclick = () => $('cam').click();
+$('file').onchange = e => { addFiles(e.target.files); e.target.value = ''; };
+$('cam').onchange = e => { addFiles(e.target.files); e.target.value = ''; };
+$('clear').onclick = () => { files = []; refresh(); status(''); };
+$('out').oninput = updateOut;
+const drop = $('drop');
+['dragenter', 'dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
+['dragleave', 'drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
+drop.addEventListener('drop', e => addFiles(e.dataTransfer.files));
+
+// Resize, upscale small photos, and boost contrast so OCR reads better.
+async function prep(file) {
+  let bmp;
+  try { bmp = await createImageBitmap(file); }
+  catch { bmp = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = URL.createObjectURL(file); }); }
+  const w0 = bmp.width, h0 = bmp.height, longest = Math.max(w0, h0);
+  const k = longest > 2600 ? 2600 / longest : longest < 1200 ? 2 : 1;
+  const c = document.createElement('canvas');
+  c.width = Math.round(w0 * k); c.height = Math.round(h0 * k);
+  const x = c.getContext('2d', { willReadFrequently: true });
+  x.drawImage(bmp, 0, 0, c.width, c.height);
+  const d = x.getImageData(0, 0, c.width, c.height), p = d.data;
+  for (let i = 0; i < p.length; i += 4) {
+    let g = .299 * p[i] + .587 * p[i + 1] + .114 * p[i + 2];
+    g = Math.max(0, Math.min(255, (g - 128) * 1.3 + 128));
+    p[i] = p[i + 1] = p[i + 2] = g;
+  }
+  x.putImageData(d, 0, 0);
+  return c;
+}
+
+function getWords(d) {
+  if (Array.isArray(d.words) && d.words.length)
+    return d.words.map(w => ({ t: w.text, x0: w.bbox.x0, y0: w.bbox.y0, x1: w.bbox.x1, y1: w.bbox.y1, c: w.confidence }));
+  const out = [];
+  (d.tsv || '').split('\n').forEach(l => { const c = l.split('\t'); if (c[0] === '5') out.push({ t: c[11], x0: +c[6], y0: +c[7], x1: +c[6] + +c[8], y1: +c[7] + +c[9], c: +c[10] }); });
+  return out;
+}
+
+// Rebuild rows and columns from word positions; tables become "| a | b |" lines.
+function pageText(d) {
+  const plain = { text: (d.text || '').trim(), tables: 0 };
+  if (!$('tbl').checked) return plain;
+  const words = getWords(d).map(w => ({ ...w, t: (w.t || '').trim().replace(/^[|¦]+|[|¦]+$/g, '') }))
+    .filter(w => w.t && w.c > 20 && !/^[_=~\\\/]+$/.test(w.t) && !/^[-—–]{3,}$/.test(w.t));
+  if (words.length < 6) return plain;
+  const hs = words.map(w => w.y1 - w.y0).sort((a, b) => a - b), H = hs[hs.length >> 1] || 10;
+  words.sort((a, b) => (a.y0 + a.y1) - (b.y0 + b.y1));
+  const rows = [];
+  for (const w of words) {
+    const cy = (w.y0 + w.y1) / 2, r = rows[rows.length - 1];
+    if (r && Math.abs(cy - r.cy) < .55 * H) { r.w.push(w); r.cy += (cy - r.cy) / r.w.length; r.y0 = Math.min(r.y0, w.y0); r.y1 = Math.max(r.y1, w.y1); }
+    else rows.push({ w: [w], cy, y0: w.y0, y1: w.y1 });
+  }
+  rows.forEach(r => {
+    r.w.sort((a, b) => a.x0 - b.x0); r.cells = []; let c;
+    for (const w of r.w) {
+      if (c && w.x0 - c.x1 <= 1.1 * H) { c.t += ' ' + w.t; c.x1 = Math.max(c.x1, w.x1); c.n++; }
+      else { c = { t: w.t, x0: w.x0, x1: w.x1, n: 1 }; r.cells.push(c); }
+    }
+  });
+  const multi = r => r.cells.length > 1, tight = (a, b) => b.y0 - a.y1 < .4 * H;
+  const out = []; let i = 0, tables = 0;
+  const para = k => { if (k && rows[k].y0 - rows[k - 1].y1 > .9 * H) out.push(''); out.push(rows[k].cells.map(c => c.t).join(' ')); };
+  while (i < rows.length) {
+    let j = i, ok = multi(rows[i]), mg = [];
+    if (ok) {
+      while (j + 1 < rows.length) {
+        const n = rows[j + 1];
+        if (multi(n) || tight(rows[j], n) || (j + 2 < rows.length && multi(rows[j + 2]))) j++; else break;
+      }
+      const m = rows.slice(i, j + 1).filter(multi), cells = m.flatMap(r => r.cells);
+      cells.slice().sort((a, b) => a.x0 - b.x0).forEach(c => {
+        const l = mg[mg.length - 1];
+        if (l && c.x0 <= l.x1) l.x1 = Math.max(l.x1, c.x1); else mg.push({ x0: c.x0, x1: c.x1 });
+      });
+      ok = m.length >= 2 && mg.length >= 2 && cells.reduce((s, c) => s + c.n, 0) / cells.length <= 10;
+    }
+    if (ok) {
+      const T = [];
+      for (let k = i; k <= j; k++) {
+        const row = Array(mg.length).fill('');
+        rows[k].cells.forEach(c => {
+          let x = mg.findIndex(g => c.x1 >= g.x0 && c.x0 <= g.x1);
+          if (x < 0) { const mid = (c.x0 + c.x1) / 2; x = mg.reduce((b, g, q) => Math.abs((g.x0 + g.x1) / 2 - mid) < Math.abs((mg[b].x0 + mg[b].x1) / 2 - mid) ? q : b, 0); }
+          row[x] = row[x] ? row[x] + ' ' + c.t : c.t;
+        });
+        if (T.length && row.filter(Boolean).length < mg.length && tight(rows[k - 1], rows[k]))
+          row.forEach((t, q) => { if (t) { const L = T[T.length - 1]; L[q] = L[q] ? L[q] + ' ' + t : t; } });
+        else T.push(row);
+      }
+      if (out.length && out[out.length - 1] !== '') out.push('');
+      T.forEach(r => out.push('| ' + r.map(c => c.replace(/\|/g, '/')).join(' | ') + ' |'));
+      out.push(''); tables++; i = j + 1; continue;
+    }
+    para(i); i++;
+  }
+  if (!tables) return plain;
+  return { text: out.join('\n').replace(/\n{3,}/g, '\n\n').trim(), tables };
+}
+
+$('go').onclick = async () => {
+  if (typeof Tesseract === 'undefined') return status('The OCR library could not load. Check your internet connection and reload.');
+  $('go').disabled = true; $('bar').hidden = false; $('bar').value = 0;
+  let idx = 0, worker, nTables = 0;
+  try {
+    status('Loading the reading engine (first time downloads a language file)…');
+    worker = await Tesseract.createWorker($('lang').value, 1, {
+      logger: m => { if (m.status === 'recognizing text') { $('bar').value = (idx + m.progress) / files.length; status(`Reading page ${idx + 1} of ${files.length}… ${Math.round(m.progress * 100)}%`); } }
+    });
+    const parts = [];
+    for (; idx < files.length; idx++) {
+      const { data } = await worker.recognize(await prep(files[idx]));
+      const r = pageText(data); nTables += r.tables; parts.push(r.text);
+    }
+    $('out').value = parts.filter(Boolean).join('\n\n');
+    $('bar').value = 1;
+    status($('out').value ? 'Done' + (nTables ? ' (found ' + nTables + ' table' + (nTables > 1 ? 's' : '') + ')' : '') + '. Check the text, fix any mistakes, then download.' : 'No text found. Try a sharper, well-lit photo with the page filling the frame.');
+    updateOut();
+  } catch (e) {
+    status('Something went wrong: ' + (e.message || e));
+  } finally {
+    if (worker) worker.terminate();
+    $('go').disabled = !files.length;
+  }
+};
+
+function blocks() {
+  const join = $('join').checked, out = [];
+  let buf = [], tbl = [];
+  const flushP = () => {
+    if (!buf.length) return;
+    buf.join('\n').trim().split(/\n\s*\n/).forEach(b => {
+      const lines = b.split('\n').map(l => l.trim()).filter(Boolean);
+      if (lines.length) out.push({ t: 'p', lines: join ? [lines.join(' ')] : lines });
+    });
+    buf = [];
+  };
+  const flushT = () => {
+    if (!tbl.length) return;
+    const n = Math.max(...tbl.map(r => r.length));
+    out.push({ t: 't', rows: tbl.map(r => r.concat(Array(n - r.length).fill(''))) });
+    tbl = [];
+  };
+  $('out').value.replace(/\r/g, '').split('\n').forEach(line => {
+    const s = line.trim();
+    if (s.length > 2 && s[0] === '|' && s[s.length - 1] === '|') {
+      flushP();
+      if (/^\|[\s:|-]+\|$/.test(s) && s.includes('-')) return;
+      tbl.push(s.slice(1, -1).split('|').map(c => c.trim()));
+    } else { flushT(); buf.push(line); }
+  });
+  flushP(); flushT();
+  return out;
+}
+function save(blob, ext) {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = ($('name').value.trim() || 'document').replace(/[\\/:*?"<>|]/g, '') + ext;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+$('dl').onclick = async () => {
+  const bl = blocks(), bold = $('hdr').checked;
+  if (typeof docx === 'undefined') {
+    // Fallback: Word opens HTML saved as .doc
+    const esc = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const html = '<html><head><meta charset="utf-8"></head><body style="font-family:Calibri;font-size:11pt">' + bl.map(b => b.t === 'p'
+      ? '<p>' + b.lines.map(esc).join('<br>') + '</p>'
+      : '<table border="1" cellspacing="0" cellpadding="4" style="border-collapse:collapse">' + b.rows.map((r, i) => '<tr>' + r.map(c => '<td>' + (i === 0 && bold ? '<b>' + esc(c) + '</b>' : esc(c)) + '</td>').join('') + '</tr>').join('') + '</table><p></p>').join('') + '</body></html>';
+    save(new Blob(['\ufeff', html], { type: 'application/msword' }), '.doc');
+    return status('Saved as .doc (the .docx library could not load). Word opens it normally.');
+  }
+  const { Document, Packer, Paragraph, TextRun, Table, TableRow, TableCell, WidthType, BorderStyle } = docx;
+  const ln = { style: BorderStyle.SINGLE, size: 4, color: '808080' };
+  const run = (t, b) => new TextRun({ text: t, bold: b, font: 'Calibri', size: 22 });
+  const children = [];
+  bl.forEach(b => {
+    if (b.t === 'p') {
+      children.push(new Paragraph({ spacing: { after: 160 }, children: b.lines.map((l, i) => new TextRun({ text: l, break: i ? 1 : undefined, font: 'Calibri', size: 22 })) }));
+    } else {
+      const n = b.rows[0].length, w = Math.floor(9360 / n);
+      children.push(new Table({
+        width: { size: w * n, type: WidthType.DXA },
+        columnWidths: Array(n).fill(w),
+        borders: { top: ln, bottom: ln, left: ln, right: ln, insideHorizontal: ln, insideVertical: ln },
+        rows: b.rows.map((r, i) => new TableRow({
+          children: r.map(c => new TableCell({
+            width: { size: w, type: WidthType.DXA },
+            margins: { top: 60, bottom: 60, left: 100, right: 100 },
+            children: [new Paragraph({ children: [run(c, bold && i === 0)] })]
+          }))
+        }))
+      }));
+      children.push(new Paragraph({ children: [] }));
+    }
+  });
+  if (!children.length) children.push(new Paragraph({ children: [] }));
+  save(await Packer.toBlob(new Document({ sections: [{ children }] })), '.docx');
+  status('Downloaded. Open it in Word, Google Docs, or LibreOffice.');
+};
+$('copy').onclick = async () => {
+  try { await navigator.clipboard.writeText($('out').value); status('Text copied.'); }
+  catch { $('out').select(); status('Press Ctrl/Cmd+C to copy the selected text.'); }
+};
+</script>
+</body>
+</html>
